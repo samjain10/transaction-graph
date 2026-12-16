@@ -29,6 +29,32 @@ function parseAmount(value) {
   return Number.isFinite(amount) ? Math.abs(amount) : null;
 }
 
+function compareTransactions(left, right) {
+  if (!left || !right) return left ? -1 : right ? 1 : 0;
+  const leftTime = Date.parse(left.data.time);
+  const rightTime = Date.parse(right.data.time);
+  const leftHasTime = Number.isFinite(leftTime);
+  const rightHasTime = Number.isFinite(rightTime);
+  if (leftHasTime && rightHasTime && leftTime !== rightTime) return leftTime - rightTime;
+  if (leftHasTime !== rightHasTime) return leftHasTime ? -1 : 1;
+  return left.data.rowIndex - right.data.rowIndex;
+}
+
+function formatElapsed(offsetMs) {
+  if (offsetMs === 0) return '0m';
+  const sign = offsetMs < 0 ? '−' : '+';
+  const totalMinutes = Math.floor(Math.abs(offsetMs) / 60000);
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  const parts = [];
+  if (days) parts.push(`${days}d`);
+  if (hours) parts.push(`${hours}h`);
+  if (minutes) parts.push(`${minutes}m`);
+  if (parts.length === 0) parts.push(`${Math.floor(Math.abs(offsetMs) / 1000)}s`);
+  return `${sign}${parts.join(' ')}`;
+}
+
 function makeGraph(rows, headers) {
   const senderIndex = findColumn(headers, ['sender', 'from', 'source', 'payer', 'origin']);
   const receiverIndex = findColumn(headers, ['receiver', 'recipient', 'reciever', 'to', 'destination', 'payee']);
@@ -49,6 +75,7 @@ function makeGraph(rows, headers) {
     edges.push({
       data: {
         id: `transaction-${index}`,
+        rowIndex: index,
         source: accounts.get(from),
         target: accounts.get(to),
         amount: amountIndex >= 0 ? String(values[amountIndex] ?? '').trim() : '',
@@ -100,6 +127,13 @@ function makeGraph(rows, headers) {
   }
 
   const flowAnalysisByCommunity = analyzeCommunityFlow(edges, communityByAccount, communityIds, accounts);
+  const nodeDataByAccount = new Map(nodes.map((node) => [node.data.id, node.data]));
+  for (const flow of flowAnalysisByCommunity.values()) {
+    for (const account of flow.accountRoles) {
+      const nodeData = nodeDataByAccount.get(account.id);
+      nodeData.insightLabel = account.flowId ? `${account.flowId} · ${account.name}` : account.name;
+    }
+  }
   const communities = communityIds.map((id, index) => ({
     id,
     label: `Community ${index + 1}`,
@@ -160,6 +194,39 @@ function analyzeCommunityFlow(edges, communityByAccount, communityIds, accounts)
       return { id: accountId, name: nameByAccount.get(accountId), role, ratio: netRatio, volume };
     });
     const roleByAccount = new Map(members.map((accountId, index) => [accountId, accountRoles[index].role]));
+
+    const firstEventForAccount = (accountId, role) => {
+      const matchingEdges = activeEdges.filter(({ data }) => role === 'Source'
+        ? data.source === accountId
+        : data.target === accountId);
+      return matchingEdges.sort(compareTransactions)[0];
+    };
+    const numberedAccounts = (role, prefix) => accountRoles
+      .filter((account) => account.role === role)
+      .map((account) => ({ account, firstEvent: firstEventForAccount(account.id, role) }))
+      .sort((left, right) => compareTransactions(left.firstEvent, right.firstEvent)
+        || left.account.name.localeCompare(right.account.name))
+      .forEach(({ account }, index) => { account.flowId = `${prefix}${index + 1}`; });
+    numberedAccounts('Source', 'S');
+    numberedAccounts('Sink', 'K');
+
+    const firstSourceTransaction = activeEdges
+      .filter(({ data }) => roleByAccount.get(data.source) === 'Source')
+      .sort(compareTransactions)
+      .find(({ data }) => Number.isFinite(Date.parse(data.time)));
+    const sourceStartMs = firstSourceTransaction ? Date.parse(firstSourceTransaction.data.time) : null;
+    [...activeEdges].sort(compareTransactions).forEach(({ data }, index) => {
+      const eventMs = Date.parse(data.time);
+      const elapsed = sourceStartMs !== null && Number.isFinite(eventMs)
+        ? formatElapsed(eventMs - sourceStartMs)
+        : 'time unavailable';
+      data.insightSequence = index + 1;
+      data.insightLabel = `T${index + 1} · ${elapsed}`;
+    });
+    for (const account of accountRoles) {
+      account.displayId = account.flowId ?? '';
+    }
+
     const sourceVolume = accountRoles.reduce((sum, account) => {
       if (account.role !== 'Source') return sum;
       const accountTotals = totals.get(account.id);
@@ -239,6 +306,7 @@ export default function App() {
   const [selectedTransaction, setSelectedTransaction] = useState(null);
   const [communities, setCommunities] = useState([]);
   const [amountsWithoutValue, setAmountsWithoutValue] = useState(0);
+  const [insightsOpen, setInsightsOpen] = useState(false);
 
   const graphOptions = useMemo(() => ({
     elements,
@@ -264,6 +332,7 @@ export default function App() {
       {
         selector: 'edge',
         style: {
+          label: '',
           width: 2,
           'line-color': '#9aa8bd',
           'target-arrow-color': '#64748b',
@@ -271,6 +340,12 @@ export default function App() {
           'curve-style': 'bezier',
           'control-point-step-size': 36,
           'arrow-scale': 0.9,
+          'font-size': 9,
+          color: '#35445b',
+          'text-background-color': '#ffffff',
+          'text-background-opacity': 0.9,
+          'text-background-padding': 2,
+          'text-rotation': 'autorotate',
         },
       },
     ],
@@ -325,6 +400,17 @@ export default function App() {
     };
   }, [elements, graphOptions]);
 
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    cy.nodes().forEach((node) => node.style('label', insightsOpen ? node.data('insightLabel') : node.data('label')));
+    cy.edges().forEach((edge) => edge.style('label', insightsOpen ? (edge.data('insightLabel') ?? '') : ''));
+    requestAnimationFrame(() => {
+      cy.resize();
+      cy.fit(undefined, 72);
+    });
+  }, [insightsOpen, elements]);
+
   function handleFile(event) {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -336,6 +422,7 @@ export default function App() {
     setSelectedTransaction(null);
     setCommunities([]);
     setAmountsWithoutValue(0);
+    setInsightsOpen(false);
     if (!file.name.toLowerCase().endsWith('.csv')) {
       setError('Please choose a CSV file.');
       event.target.value = '';
@@ -370,6 +457,12 @@ export default function App() {
     event.target.value = '';
   }
 
+  function toggleInsights() {
+    setHoverInfo(null);
+    setSelectedTransaction(null);
+    setInsightsOpen((open) => !open);
+  }
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -378,6 +471,15 @@ export default function App() {
           <h1>Transaction Graph</h1>
           <p>See how accounts connect</p>
         </div>
+        <button
+          className={`insights-button ${insightsOpen ? 'active' : ''}`}
+          type="button"
+          disabled={elements.length === 0}
+          aria-expanded={insightsOpen}
+          onClick={toggleInsights}
+        >
+          {insightsOpen ? 'Hide Insights' : 'Draw Insights'}
+        </button>
         <label className="upload-button">
           <span>Choose CSV</span>
           <input type="file" accept=".csv,text/csv" onChange={handleFile} />
@@ -386,7 +488,7 @@ export default function App() {
 
       {error && <div className="message error" role="alert">{error}</div>}
 
-      <section className="graph-panel" aria-label="Transaction graph">
+      <section className={`graph-panel ${insightsOpen ? 'insights-open' : ''}`} aria-label="Transaction graph">
         {elements.length === 0 ? (
           <div className="empty-state">
             <div className="empty-icon" aria-hidden="true">⌘</div>
@@ -401,14 +503,14 @@ export default function App() {
           <>
             <div className="graph-meta"><span className="status-dot" />{fileName} <span className="separator">·</span> {transactionCount} transactions</div>
             <div className="graph-canvas" ref={graphRef} />
-            <div className="community-legend" aria-label="Detected communities">
+            {!insightsOpen && <div className="community-legend" aria-label="Detected communities">
               <div className="legend-title">Community flow summary <span>{communities.length}</span></div>
               <p className="legend-note">Boundary transfers only; internal transfers are excluded. Ratio = smaller flow ÷ larger flow. Values ≥ 0.95 are marked for review, not as a finding of wrongdoing. Amounts use CSV units.</p>
               {communities.map((community) => (
                 <CommunitySummary key={community.label} community={community} />
               ))}
               {amountsWithoutValue > 0 && <p className="amount-warning">{amountsWithoutValue} transaction{amountsWithoutValue === 1 ? '' : 's'} missing a numeric amount; excluded from totals.</p>}
-            </div>
+            </div>}
             {hoverInfo && (
               <div className="edge-tooltip" style={{ left: hoverInfo.x + 14, top: hoverInfo.y + 14 }}>
                 <TransactionDetails transaction={hoverInfo} />
@@ -426,6 +528,7 @@ export default function App() {
               <button aria-label="Zoom out" onClick={() => cyRef.current?.zoom(cyRef.current.zoom() / 1.2)}>−</button>
               <button aria-label="Fit graph" onClick={() => cyRef.current?.fit(undefined, 48)}>Fit</button>
             </div>
+            {insightsOpen && <InsightsPanel communities={communities} fileName={fileName} onClose={() => setInsightsOpen(false)} />}
           </>
         )}
       </section>
@@ -497,6 +600,83 @@ function CommunitySummary({ community }) {
       </div>
     </div>
   );
+}
+
+function InsightsPanel({ communities, fileName, onClose }) {
+  return (
+    <aside className="insights-panel" aria-label="Network insights">
+      <div className="insights-panel-header">
+        <div>
+          <h2>Network insights</h2>
+          <p>{fileName} · {communities.length} communities</p>
+        </div>
+        <button type="button" className="close-card" aria-label="Close insights" onClick={onClose}>×</button>
+      </div>
+      <div className="insights-content">
+        <p className="insight-explainer">Edge labels show transaction order within each community and elapsed time since its first source transaction (time zero). Source and sink IDs follow their first transaction times.</p>
+        {communities.map((community) => <CommunityInsight key={community.label} community={community} />)}
+      </div>
+    </aside>
+  );
+}
+
+function CommunityInsight({ community }) {
+  const flow = community.sourceSink;
+  const orderedRoles = [...flow.accountRoles].sort((left, right) => {
+    const roleOrder = { Source: 0, 'Pass-through': 1, Mixed: 2, Sink: 3, Ignored: 4 };
+    return roleOrder[left.role] - roleOrder[right.role]
+      || (left.flowId ?? '').localeCompare(right.flowId ?? '', undefined, { numeric: true })
+      || left.name.localeCompare(right.name);
+  });
+
+  return (
+    <article className="insight-community-card">
+      <div className="insight-community-title">
+        <span className="legend-swatch" style={{ backgroundColor: community.color }} />
+        <h3>{community.label}</h3>
+        <span>{community.accountCount} accounts</span>
+      </div>
+      <section className="insight-section">
+        <h4>Boundary flow</h4>
+        <div className="insight-metric-grid">
+          <InsightMetric label="Money in" value={formatAmount(community.moneyIn)} />
+          <InsightMetric label="Money out" value={formatAmount(community.moneyOut)} />
+          <InsightMetric label="In/out balance" value={community.ratio === null ? 'N/A' : community.ratio.toFixed(3)} />
+          <InsightMetric label="Accounts" value={community.accountCount} />
+        </div>
+      </section>
+      <section className="insight-section">
+        <h4>Source-to-sink flow</h4>
+        <div className="insight-metric-grid">
+          <InsightMetric label="Source volume" value={formatAmount(flow.sourceVolume)} />
+          <InsightMetric label="Sink volume" value={formatAmount(flow.sinkVolume)} />
+          <InsightMetric label="End-to-end retention" value={formatRatio(flow.retention)} />
+          <InsightMetric label="Turnover" value={formatMultiplier(flow.turnover)} />
+          <InsightMetric label="Internal transaction volume" value={formatAmount(flow.internalTransactionVolume)} />
+          <InsightMetric label="Direction" value={flow.oneDirectional === null ? 'N/A' : flow.oneDirectional ? 'Acyclic' : 'Cycle detected'} />
+        </div>
+        <div className="insight-detail-line"><span>Account roles</span><strong>{flow.sourceCount} sources · {flow.sinkCount} sinks · {flow.passThroughCount} pass-through · {flow.mixedCount} mixed · {flow.ignoredCount} ignored</strong></div>
+        <div className="insight-detail-line"><span>Source to last sink</span><strong>{flow.timeSpan ? `${flow.timeSpan.firstSource} → ${flow.timeSpan.lastSink} (${formatDuration(flow.timeSpan.durationMs)})` : 'N/A'}</strong></div>
+      </section>
+      <section className="insight-section">
+        <h4>Account IDs and roles</h4>
+        <div className="insight-account-list">
+          {orderedRoles.map((account) => (
+            <div className="insight-account-row" key={account.id}>
+              <span className="insight-account-id">{account.flowId || '—'}</span>
+              <span className="insight-account-name">{account.name}</span>
+              <span className={`role-chip role-${account.role.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{account.role}</span>
+              <span className="insight-account-ratio">{account.ratio === null ? '—' : account.ratio.toFixed(2)}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </article>
+  );
+}
+
+function InsightMetric({ label, value }) {
+  return <div className="insight-metric"><span>{label}</span><strong>{value}</strong></div>;
 }
 
 function formatAmount(value) {

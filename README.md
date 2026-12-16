@@ -4,14 +4,34 @@ A local React app that turns a transaction CSV into a directed account graph. CS
 
 ## Run locally
 
-Install Node.js, then from this folder run:
+Use Node.js 22.12 or newer. From this folder run:
 
 ```sh
-npm install
+npm ci
 npm run dev
 ```
 
 Open the local URL printed by Vite. Choose a `.csv` file to render it.
+
+## Deploy to GitHub Pages
+
+The repository includes a GitHub Actions workflow that builds the static app and deploys it to Pages whenever code is pushed to `main`. It also supports manual runs from the Actions tab.
+
+1. Push the project to the `main` branch of the `transaction-graph` repository.
+2. In GitHub, open **Settings → Pages** and choose **GitHub Actions** as the build and deployment source.
+3. Open the **Actions** tab and wait for **Deploy to GitHub Pages** to finish.
+
+The current repository URL is expected to be `https://samjain10.github.io/transaction-graph/`. If the repository is renamed, update the GitHub Pages base path in `vite.config.js` to `/<new-repository-name>/`.
+
+To make and preview a production build locally:
+
+```sh
+npm ci
+npm run build
+npm run preview
+```
+
+The GitHub Pages workflow builds with the `github-pages` mode so static asset paths include the repository path. CSV files are parsed in the browser and are not uploaded to a server by this app.
 
 ## CSV format
 
@@ -26,3 +46,5 @@ For initial positioning, the app first spreads nodes with Cytoscape's built-in C
 The community summary totals money entering and leaving across each community boundary. Transfers between accounts in the same community are excluded. Its balance ratio is `min(money in, money out) / max(money in, money out)`; values at or above `0.95` receive a “Review” marker. This is only a simple flow-balance heuristic, not a money-laundering determination. Amounts must use a consistent currency/unit for totals to be meaningful.
 
 The Source-to-Sink Flow Analysis uses only transactions between members of each community. It classifies accounts using `(sent - received) / (sent + received)`: Source at `>= 0.8`, Sink at `<= -0.8`, Pass-through at absolute ratio `<= 0.15`, and Mixed otherwise. Accounts with less than `1` amount unit of internal volume are ignored. The analysis shows net source outflow, net sink inflow, retention, turnover, role counts, a source-to-sink time interval when parseable timestamps are available, and whether the active internal transaction graph is acyclic. All these thresholds live in `FLOW_ANALYSIS_CONFIG` in `src/App.jsx`. This is pattern analysis for review, not a laundering determination.
+
+Click **Draw Insights** to open a half-width structured community panel. While it is open, source and sink accounts are labelled with IDs such as `S1` and `K1`, ordered by their first qualifying transaction. Each eligible internal transaction edge shows its chronological `T#` and elapsed time from that community's first source transaction (`0m`). The insights panel shows summary metrics and account IDs; it does not show a chronological transaction list. Transactions with unreadable timestamps are numbered after transactions with parseable times and show `time unavailable` on the edge.
