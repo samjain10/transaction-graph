@@ -103,6 +103,14 @@ h1 { margin: 0; font: 700 17px 'Segoe UI', sans-serif; letter-spacing: -.3px; }
 .insight-detail-line span { flex: 0 0 auto; color: #8792a3; font-size: 10px; }
 .insight-detail-line strong { color: #536176; font-size: 10px; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .insight-account-list { display: grid; gap: 5px; }
+.insight-account-details, .insight-cycle-details { color: #58677d; font-size: 10px; }
+.insight-account-details > summary, .insight-cycle-details > summary { cursor: pointer; padding: 7px 0; color: #536176; font-size: 10px; font-weight: 650; }
+.insight-account-details[open] > summary, .insight-cycle-details[open] > summary { margin-bottom: 5px; }
+.insight-cycle-details ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.insight-cycle-details li { display: flex; justify-content: space-between; gap: 8px; padding: 7px 8px; border-radius: 6px; background: #f7f9fc; }
+.insight-cycle-details li span { overflow-wrap: anywhere; }
+.insight-cycle-details li strong { flex: 0 0 auto; color: #344258; }
+.insight-cycle-note { margin: 7px 0 0; color: #8792a3; font-size: 9px; line-height: 1.45; }
 .insight-account-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto 38px; align-items: center; gap: 7px; min-height: 25px; }
 .insight-account-id { color: #2453a2; font-size: 10px; font-weight: 700; }
 .insight-account-name { overflow: hidden; color: #536176; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }

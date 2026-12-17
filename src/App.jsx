@@ -15,6 +15,9 @@ const FLOW_ANALYSIS_CONFIG = Object.freeze({
   passThroughNetRatioAbsMax: 0.15,
   minAccountVolume: 1,
   balancedFlowReviewRatio: 0.95,
+  maxCycleLength: 6,
+  maxCyclePatterns: 1000,
+  maxCycleSearchSteps: 100000,
 });
 
 function findColumn(headers, words) {
@@ -254,6 +257,7 @@ function analyzeCommunityFlow(edges, communityByAccount, communityIds, accounts)
 
     const positiveEdges = activeEdges.filter(({ amount }) => amount > 0);
     const oneDirectional = positiveEdges.length > 0 ? isAcyclic(activeAccounts, positiveEdges) : null;
+    const repeatedCycles = findRepeatedDirectedCycles(activeAccounts, activeEdges, nameByAccount);
     const count = (role) => accountRoles.filter((account) => account.role === role).length;
     results.set(communityId, {
       sourceVolume,
@@ -267,11 +271,104 @@ function analyzeCommunityFlow(edges, communityByAccount, communityIds, accounts)
       mixedCount: count('Mixed'),
       ignoredCount: count('Ignored'),
       oneDirectional,
+      repeatedCycles,
       timeSpan,
       accountRoles,
     });
   }
   return results;
+}
+
+function findRepeatedDirectedCycles(accountIds, edges, nameByAccount) {
+  const events = edges
+    .filter(({ amount, data }) => amount > 0 && Number.isFinite(Date.parse(data.time)))
+    .sort(compareTransactions);
+  const eventPositionsByPair = new Map();
+  events.forEach(({ data }, index) => {
+    const key = `${data.source}\u0000${data.target}`;
+    if (!eventPositionsByPair.has(key)) eventPositionsByPair.set(key, []);
+    eventPositionsByPair.get(key).push(index);
+  });
+
+  const adjacency = new Map([...accountIds].map((id) => [id, new Set()]));
+  for (const { data } of events) adjacency.get(data.source)?.add(data.target);
+  const orderedAccounts = [...accountIds].sort((left, right) => Number(left.slice(8)) - Number(right.slice(8)));
+  const orderByAccount = new Map(orderedAccounts.map((id, index) => [id, index]));
+  const patterns = [];
+  let candidateCount = 0;
+  let searchSteps = 0;
+  let searchTruncated = false;
+
+  for (const start of orderedAccounts) {
+    const path = [start];
+    const visited = new Set(path);
+    const walk = (current) => {
+      if (searchTruncated) return;
+      for (const next of adjacency.get(current) ?? []) {
+        searchSteps += 1;
+        if (searchSteps > FLOW_ANALYSIS_CONFIG.maxCycleSearchSteps) {
+          searchTruncated = true;
+          return;
+        }
+        if (next === start && path.length >= 2) {
+          if (candidateCount >= FLOW_ANALYSIS_CONFIG.maxCyclePatterns) {
+            searchTruncated = true;
+            return;
+          }
+          candidateCount += 1;
+          const cycle = [...path];
+          let cursor = -1;
+          let count = 0;
+          while (true) {
+            let finalPosition = cursor;
+            let complete = true;
+            for (let index = 0; index < cycle.length; index += 1) {
+              const from = cycle[index];
+              const to = cycle[(index + 1) % cycle.length];
+              const positions = eventPositionsByPair.get(`${from}\u0000${to}`) ?? [];
+              let low = 0;
+              let high = positions.length;
+              while (low < high) {
+                const middle = (low + high) >> 1;
+                if (positions[middle] <= finalPosition) low = middle + 1;
+                else high = middle;
+              }
+              if (low >= positions.length) {
+                complete = false;
+                break;
+              }
+              finalPosition = positions[low];
+            }
+            if (!complete) break;
+            count += 1;
+            cursor = finalPosition;
+          }
+          if (count >= 2) patterns.push({
+            accounts: [...cycle, start].map((id) => nameByAccount.get(id) ?? id),
+            occurrences: count,
+          });
+          continue;
+        }
+        if (visited.has(next) || orderByAccount.get(next) <= orderByAccount.get(start)
+          || path.length >= FLOW_ANALYSIS_CONFIG.maxCycleLength) continue;
+        visited.add(next);
+        path.push(next);
+        walk(next);
+        path.pop();
+        visited.delete(next);
+        if (searchTruncated) return;
+      }
+    };
+    walk(start);
+    if (searchTruncated) break;
+  }
+
+  return {
+    patterns,
+    patternCount: patterns.length,
+    totalTraversals: patterns.reduce((sum, pattern) => sum + pattern.occurrences, 0),
+    searchTruncated,
+  };
 }
 
 function isAcyclic(accountIds, edges) {
@@ -503,14 +600,6 @@ export default function App() {
           <>
             <div className="graph-meta"><span className="status-dot" />{fileName} <span className="separator">·</span> {transactionCount} transactions</div>
             <div className="graph-canvas" ref={graphRef} />
-            {!insightsOpen && <div className="community-legend" aria-label="Detected communities">
-              <div className="legend-title">Community flow summary <span>{communities.length}</span></div>
-              <p className="legend-note">Boundary transfers only; internal transfers are excluded. Ratio = smaller flow ÷ larger flow. Values ≥ 0.95 are marked for review, not as a finding of wrongdoing. Amounts use CSV units.</p>
-              {communities.map((community) => (
-                <CommunitySummary key={community.label} community={community} />
-              ))}
-              {amountsWithoutValue > 0 && <p className="amount-warning">{amountsWithoutValue} transaction{amountsWithoutValue === 1 ? '' : 's'} missing a numeric amount; excluded from totals.</p>}
-            </div>}
             {hoverInfo && (
               <div className="edge-tooltip" style={{ left: hoverInfo.x + 14, top: hoverInfo.y + 14 }}>
                 <TransactionDetails transaction={hoverInfo} />
@@ -528,7 +617,7 @@ export default function App() {
               <button aria-label="Zoom out" onClick={() => cyRef.current?.zoom(cyRef.current.zoom() / 1.2)}>−</button>
               <button aria-label="Fit graph" onClick={() => cyRef.current?.fit(undefined, 48)}>Fit</button>
             </div>
-            {insightsOpen && <InsightsPanel communities={communities} fileName={fileName} onClose={() => setInsightsOpen(false)} />}
+            {insightsOpen && <InsightsPanel communities={communities} fileName={fileName} amountsWithoutValue={amountsWithoutValue} onClose={() => setInsightsOpen(false)} />}
           </>
         )}
       </section>
@@ -545,64 +634,7 @@ function TransactionDetails({ transaction }) {
   );
 }
 
-function CommunitySummary({ community }) {
-  const flagged = community.ratio !== null && community.ratio >= FLOW_ANALYSIS_CONFIG.balancedFlowReviewRatio;
-  const flow = community.sourceSink;
-  return (
-    <div className="community-summary">
-      <div className="community-name">
-        <span className="legend-swatch" style={{ backgroundColor: community.color }} />
-        <strong>{community.label}</strong>
-        <span className="legend-count">{community.accountCount} accounts</span>
-      </div>
-      <div className="flow-values">
-        <div><span>Money in</span><strong>{formatAmount(community.moneyIn)}</strong></div>
-        <div><span>Money out</span><strong>{formatAmount(community.moneyOut)}</strong></div>
-      </div>
-      <div className="flow-ratio">
-        <span>In/out balance</span>
-        <strong>{community.ratio === null ? 'N/A' : community.ratio.toFixed(3)}</strong>
-        {flagged && <span className="review-badge">Review</span>}
-      </div>
-      <div className="source-sink-analysis">
-        <div className="analysis-heading">Source-to-Sink Flow Analysis</div>
-        <div className="analysis-grid">
-          <div><span>Source volume</span><strong>{formatAmount(flow.sourceVolume)}</strong></div>
-          <div><span>Sink volume</span><strong>{formatAmount(flow.sinkVolume)}</strong></div>
-          <div><span>End-to-end retention</span><strong>{formatRatio(flow.retention)}</strong></div>
-          <div><span>Turnover</span><strong>{formatMultiplier(flow.turnover)}</strong></div>
-        </div>
-        <div className="analysis-counts">
-          <span>Sources <b>{flow.sourceCount}</b></span>
-          <span>Sinks <b>{flow.sinkCount}</b></span>
-          <span>Pass-through <b>{flow.passThroughCount}</b></span>
-          <span>Mixed <b>{flow.mixedCount}</b></span>
-          <span>Ignored <b>{flow.ignoredCount}</b></span>
-        </div>
-        <div className="analysis-line"><span>Internal transaction volume</span><strong>{formatAmount(flow.internalTransactionVolume)}</strong></div>
-        <div className="analysis-line"><span>Flow direction</span><strong>{flow.oneDirectional === null ? 'N/A' : flow.oneDirectional ? 'One-directional (acyclic)' : 'Cycle detected'}</strong></div>
-        <div className="analysis-line time-span-line">
-          <span>First source → last sink</span>
-          <strong>{flow.timeSpan ? `${flow.timeSpan.firstSource} → ${flow.timeSpan.lastSink} (${formatDuration(flow.timeSpan.durationMs)})` : 'N/A'}</strong>
-        </div>
-        <details className="account-roles">
-          <summary>Account classifications ({flow.accountRoles.length})</summary>
-          <div className="account-role-list">
-            {flow.accountRoles.map((account) => (
-              <div className="account-role-row" key={account.id}>
-                <span className="account-role-name">{account.name}</span>
-                <span className={`role-chip role-${account.role.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{account.role}</span>
-                <span className="account-role-ratio">{account.ratio === null ? '—' : account.ratio.toFixed(2)}</span>
-              </div>
-            ))}
-          </div>
-        </details>
-      </div>
-    </div>
-  );
-}
-
-function InsightsPanel({ communities, fileName, onClose }) {
+function InsightsPanel({ communities, fileName, amountsWithoutValue, onClose }) {
   return (
     <aside className="insights-panel" aria-label="Network insights">
       <div className="insights-panel-header">
@@ -614,6 +646,7 @@ function InsightsPanel({ communities, fileName, onClose }) {
       </div>
       <div className="insights-content">
         <p className="insight-explainer">Edge labels show transaction order within each community and elapsed time since its first source transaction (time zero). Source and sink IDs follow their first transaction times.</p>
+        {amountsWithoutValue > 0 && <p className="amount-warning">{amountsWithoutValue} transaction{amountsWithoutValue === 1 ? '' : 's'} missing a numeric amount; excluded from flow totals.</p>}
         {communities.map((community) => <CommunityInsight key={community.label} community={community} />)}
       </div>
     </aside>
@@ -659,17 +692,42 @@ function CommunityInsight({ community }) {
         <div className="insight-detail-line"><span>Source to last sink</span><strong>{flow.timeSpan ? `${flow.timeSpan.firstSource} → ${flow.timeSpan.lastSink} (${formatDuration(flow.timeSpan.durationMs)})` : 'N/A'}</strong></div>
       </section>
       <section className="insight-section">
-        <h4>Account IDs and roles</h4>
-        <div className="insight-account-list">
-          {orderedRoles.map((account) => (
-            <div className="insight-account-row" key={account.id}>
-              <span className="insight-account-id">{account.flowId || '—'}</span>
-              <span className="insight-account-name">{account.name}</span>
-              <span className={`role-chip role-${account.role.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{account.role}</span>
-              <span className="insight-account-ratio">{account.ratio === null ? '—' : account.ratio.toFixed(2)}</span>
-            </div>
-          ))}
+        <h4>Repeated directed cycles</h4>
+        <div className="insight-metric-grid">
+          <InsightMetric label="Repeated cycle patterns" value={flow.repeatedCycles.patternCount} />
+          <InsightMetric label="Total completed traversals" value={flow.repeatedCycles.totalTraversals} />
         </div>
+        {flow.repeatedCycles.patterns.length > 0 && (
+          <details className="insight-cycle-details">
+            <summary>View repeated cycles</summary>
+            <ul>
+              {flow.repeatedCycles.patterns.map((cycle, index) => (
+                <li key={`${cycle.accounts.join('→')}-${index}`}>
+                  <span>{cycle.accounts.join(' → ')}</span><strong>× {cycle.occurrences}</strong>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        <p className="insight-cycle-note">
+          Counts complete cycles using dated, positive-value internal transactions in time order. Maximum cycle length: {FLOW_ANALYSIS_CONFIG.maxCycleLength}.
+          {flow.repeatedCycles.searchTruncated && ' Search reached its safety limit; results may be partial.'}
+        </p>
+      </section>
+      <section className="insight-section">
+        <details className="insight-account-details">
+          <summary>Show account IDs and roles ({orderedRoles.length})</summary>
+          <div className="insight-account-list">
+            {orderedRoles.map((account) => (
+              <div className="insight-account-row" key={account.id}>
+                <span className="insight-account-id">{account.flowId || '—'}</span>
+                <span className="insight-account-name">{account.name}</span>
+                <span className={`role-chip role-${account.role.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{account.role}</span>
+                <span className="insight-account-ratio">{account.ratio === null ? '—' : account.ratio.toFixed(2)}</span>
+              </div>
+            ))}
+          </div>
+        </details>
       </section>
     </article>
   );
