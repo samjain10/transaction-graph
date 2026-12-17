@@ -1,6 +1,6 @@
 # Transaction Graph
 
-A local React app that turns a transaction CSV into a directed account graph. CSV processing runs in the browser; the app has no backend.
+A local React app that turns a transaction CSV or Excel workbook into a directed account graph. File processing runs in the browser; the app has no backend.
 
 ## Run locally
 
@@ -11,7 +11,7 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed by Vite. Choose a `.csv` file to render it.
+Open the local URL printed by Vite. Choose a `.csv`, `.xlsx`, or `.xls` file to render it.
 
 ## Deploy to GitHub Pages
 
@@ -31,11 +31,11 @@ npm run build
 npm run preview
 ```
 
-The GitHub Pages workflow builds with the `github-pages` mode so static asset paths include the repository path. CSV files are parsed in the browser and are not uploaded to a server by this app.
+The GitHub Pages workflow builds with the `github-pages` mode so static asset paths include the repository path. CSV and Excel files are parsed in the browser and are not uploaded to a server by this app.
 
-## CSV format
+## CSV and Excel format
 
-Include a header row with sender and receiver columns, plus amount and time/date columns. The sender and receiver headers are detected by common names such as `sender`, `from`, `source`, `receiver`, `recipient`, or `to`. If those headers are not recognized, the first two columns are used as sender and receiver. Amount and time/date are not displayed.
+Include a header row with sender and receiver columns, plus amount and time/date columns. Excel files use the first worksheet. The sender and receiver headers are detected by common names such as `sender`, `from`, `source`, `receiver`, `recipient`, or `to`. If those headers are not recognized, the first two columns are used as sender and receiver. Amount and time/date are not displayed.
 
 Each nonempty transaction row becomes a separate directed connection. Repeated account holder names are grouped into one vertex after trimming surrounding whitespace. Hover over a connection to see its amount and time/date, or click it to keep the details open.
 

@@ -520,37 +520,55 @@ export default function App() {
     setCommunities([]);
     setAmountsWithoutValue(0);
     setInsightsOpen(false);
-    if (!file.name.toLowerCase().endsWith('.csv')) {
-      setError('Please choose a CSV file.');
+    const extension = file.name.toLowerCase().split('.').pop();
+    if (!['csv', 'xlsx', 'xls'].includes(extension)) {
+      setError('Please choose a CSV or Excel file (.xlsx or .xls).');
       event.target.value = '';
       return;
     }
 
-    Papa.parse(file, {
-      skipEmptyLines: 'greedy',
-      complete: ({ data, errors: parseErrors }) => {
-        if (parseErrors.length && data.length === 0) {
-          setError('The file could not be read as a CSV.');
-          return;
-        }
-        if (data.length < 2 || !Array.isArray(data[0])) {
-          setError('The CSV needs a header row and at least one transaction.');
-          return;
-        }
-        const headers = data[0];
-        const graph = makeGraph(data.slice(1), headers);
-        if (graph.transactionCount === 0) {
-          setError('No transactions with both a sender and receiver were found.');
-          return;
-        }
-        setElements(graph.elements);
-        setTransactionCount(graph.transactionCount);
-        setCommunities(graph.communities);
-        setAmountsWithoutValue(graph.amountsWithoutValue);
-        setFileName(file.name);
-      },
-      error: () => setError('The file could not be read as a CSV.'),
-    });
+    const processRows = (data, readError = false) => {
+      if (readError && data.length === 0) {
+        setError(`The file could not be read as ${extension === 'csv' ? 'CSV' : 'an Excel workbook'}.`);
+        return;
+      }
+      if (data.length < 2 || !Array.isArray(data[0])) {
+        setError('The file needs a header row and at least one transaction in its first sheet.');
+        return;
+      }
+      const headers = data[0];
+      const graph = makeGraph(data.slice(1), headers);
+      if (graph.transactionCount === 0) {
+        setError('No transactions with both a sender and receiver were found.');
+        return;
+      }
+      setElements(graph.elements);
+      setTransactionCount(graph.transactionCount);
+      setCommunities(graph.communities);
+      setAmountsWithoutValue(graph.amountsWithoutValue);
+      setFileName(file.name);
+    };
+
+    if (extension === 'csv') {
+      Papa.parse(file, {
+        skipEmptyLines: 'greedy',
+        complete: ({ data, errors: parseErrors }) => processRows(data, parseErrors.length > 0 && data.length === 0),
+        error: () => processRows([], true),
+      });
+    } else {
+      file.arrayBuffer()
+        .then((buffer) => import('xlsx').then((XLSX) => {
+          const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+          const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+          if (!firstSheet) {
+            processRows([]);
+            return;
+          }
+          const rows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, raw: false, defval: '', blankrows: false });
+          processRows(rows);
+        }))
+        .catch(() => processRows([], true));
+    }
     event.target.value = '';
   }
 
@@ -578,8 +596,8 @@ export default function App() {
           {insightsOpen ? 'Hide Insights' : 'Draw Insights'}
         </button>
         <label className="upload-button">
-          <span>Choose CSV</span>
-          <input type="file" accept=".csv,text/csv" onChange={handleFile} />
+          <span>Choose File</span>
+          <input type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" onChange={handleFile} />
         </label>
       </header>
 
@@ -590,10 +608,10 @@ export default function App() {
           <div className="empty-state">
             <div className="empty-icon" aria-hidden="true">⌘</div>
             <h2>Your graph will appear here</h2>
-            <p>Choose a CSV file with sender and receiver columns to get started.</p>
+            <p>Choose a CSV or Excel file with sender and receiver columns to get started.</p>
             <label className="empty-upload">
-              Choose a CSV file
-              <input type="file" accept=".csv,text/csv" onChange={handleFile} />
+              Choose CSV or Excel file
+              <input type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" onChange={handleFile} />
             </label>
           </div>
         ) : (
